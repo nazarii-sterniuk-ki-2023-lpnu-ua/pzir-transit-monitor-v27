@@ -207,20 +207,44 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == f"{prefix}/events":
             qs = parse_qs(parsed.query)
-            limit = max(1, min(200, int(qs.get("limit", ["30"])[0])))
+            limit = max(1, min(200, int(qs.get("limit", ["10"])[0])))
             self._send_json(200, self.server.storage.get_recent_events(dev_id, limit=limit))
             return
 
         if parsed.path == f"{prefix}/commands":
             qs = parse_qs(parsed.query)
-            limit = max(1, min(100, int(qs.get("limit", ["15"])[0])))
+            limit = max(1, min(100, int(qs.get("limit", ["10"])[0])))
             self._send_json(200, self.server.storage.get_recent_commands(dev_id, limit=limit))
             return
 
         if parsed.path == f"{prefix}/logs":
             qs = parse_qs(parsed.query)
-            limit = max(1, min(300, int(qs.get("limit", ["60"])[0])))
+            limit = max(1, min(300, int(qs.get("limit", ["10"])[0])))
             self._send_json(200, self.server.storage.get_recent_logs(dev_id, limit=limit))
+            return
+
+        if parsed.path == f"{prefix}/logs.txt":
+            qs = parse_qs(parsed.query)
+            archive_only = qs.get("archive_only", ["0"])[0] == "1"
+            logs = self.server.storage.get_all_logs(
+                dev_id,
+                skip_latest=10 if archive_only else 0,
+            )
+            lines = [
+                f"[{row['logged_at']}] [{row['stage']}] [corr={row['correlation_id']}] "
+                f"[led={row['led_state'] if row['led_state'] is not None else '-'}] {row['details']}"
+                for row in logs
+            ]
+            txt_raw = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+            filename = (
+                f"archive_log_{dev_id}.txt" if archive_only else f"correlated_log_{dev_id}.txt"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(len(txt_raw)))
+            self.end_headers()
+            self.wfile.write(txt_raw)
             return
 
         self._send_json(404, {"error": "Not Found"})
@@ -292,8 +316,9 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     .topbar {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }}
     .userbar {{ display: flex; align-items: center; gap: 10px; font-size: 13px; color: #cbd5e1; }}
     .badge {{ background: #1e293b; border: 1px solid #334155; padding: 5px 10px; border-radius: 8px; }}
-    .btn {{ padding: 6px 12px; border-radius: 8px; border: 1px solid #475569; background: #1e293b; color: #f8fafc; cursor: pointer; font-size: 13px; }}
+    .btn {{ display: inline-block; padding: 6px 12px; border-radius: 8px; border: 1px solid #475569; background: #1e293b; color: #f8fafc; cursor: pointer; font-size: 13px; text-decoration: none; }}
     .btn:hover {{ background: #334155; }}
+    .btn-group {{ display: flex; flex-wrap: wrap; gap: 8px; }}
     .settings-panel {{ display: flex; flex-wrap: wrap; align-items: center; gap: 16px; background: #1e293b; padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; margin-bottom: 20px; font-size: 14px; }}
     .settings-panel label {{ display: flex; align-items: center; gap: 6px; color: #cbd5e1; }}
     select {{ background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; }}
@@ -302,8 +327,9 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     .card {{ background: #1e293b; padding: 16px; border-radius: 10px; border: 1px solid #334155; }}
     .val {{ font-size: 28px; font-weight: 700; margin: 6px 0; }}
     .alarm {{ color: #f87171; }} .ok {{ color: #4ade80; }}
-    .section-head {{ display: flex; justify-content: space-between; align-items: center; margin-top: 24px; margin-bottom: 10px; }}
+    .section-head {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-top: 24px; margin-bottom: 10px; }}
     .section-head h3 {{ margin: 0; }}
+    .hint {{ font-size: 12px; color: #94a3b8; margin-top: 2px; }}
     h3 {{ margin-top: 24px; margin-bottom: 10px; }}
     table {{ width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 8px; overflow: hidden; }}
     th, td {{ padding: 9px 12px; border-bottom: 1px solid #334155; text-align: left; font-size: 13px; }}
@@ -352,8 +378,14 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
   </div>
 
   <div class="section-head">
-    <h3>Єдиний корельований журнал подій та логів</h3>
-    <button class="btn" id="downloadLogBtn" type="button">Завантажити лог (.txt)</button>
+    <div>
+      <h3>Єдиний корельований журнал подій та логів (останні 10)</h3>
+      <div class="hint">На екрані відображаються останні 10 записів; уся решта історії зберігається в БД і доступна у .txt</div>
+    </div>
+    <div class="btn-group">
+      <a class="btn" href="/api/devices/{device_id}/logs.txt?archive_only=1">Архів без останніх 10 (.txt)</a>
+      <a class="btn" href="/api/devices/{device_id}/logs.txt">Завантажити весь лог (.txt)</a>
+    </div>
   </div>
   <table>
     <thead>
@@ -369,10 +401,10 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     <tbody id="auditLogs"></tbody>
   </table>
 
-  <h3>Журнал команд та ACK</h3>
+  <h3>Журнал команд та ACK (останні 10)</h3>
   <table><thead><tr><th>Command ID</th><th>Дія</th><th>Статус</th><th>LED ACK</th><th>Видано</th><th>Дедлайн</th><th>ACK</th></tr></thead><tbody id="cmds"></tbody></table>
 
-  <h3>Останні значення температури</h3>
+  <h3>Останні значення температури (останні 10)</h3>
   <table><thead><tr><th>Час виміру</th><th>Температура (°C)</th><th>HW LED</th><th>Джерело</th><th>Event ID</th></tr></thead><tbody id="temps"></tbody></table>
 
   <script>
@@ -380,7 +412,6 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     const intervalSelect = document.getElementById('intervalSelect');
     tzSelect.value = localStorage.getItem('transit_tz') || 'UTC';
     intervalSelect.value = localStorage.getItem('transit_poll_ms') || '2500';
-    let lastLogsCache = [];
 
     function formatTs(isoStr) {{
       if (!isoStr) return '-';
@@ -405,7 +436,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         fetch('/api/devices/{device_id}/state'),
         fetch('/api/devices/{device_id}/events?limit=10'),
         fetch('/api/devices/{device_id}/commands?limit=10'),
-        fetch('/api/devices/{device_id}/logs?limit=40')
+        fetch('/api/devices/{device_id}/logs?limit=10')
       ]);
       if (latestRes.status === 401 || stateRes.status === 401) {{
         window.location.reload();
@@ -425,8 +456,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
       m.textContent = state.alarm_on ? 'ПОРУШЕННЯ (ALARM)' : 'НОРМА';
       m.className = 'val ' + (state.alarm_on ? 'alarm' : 'ok');
 
-      lastLogsCache = Array.isArray(logs) ? logs : [];
-      document.getElementById('auditLogs').innerHTML = lastLogsCache.map(l => {{
+      document.getElementById('auditLogs').innerHTML = Array.isArray(logs) ? logs.map(l => {{
         const tempPart = l.temp_c !== null && l.temp_c !== undefined ? Number(l.temp_c).toFixed(2) + ' °C' : '-';
         const accPart = l.accumulated_s !== null && l.accumulated_s !== undefined
           ? ` (${{Math.round(l.accumulated_s)}}/${{Math.round(l.target_s || 300)}} с)`
@@ -439,7 +469,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
           <td>${{l.led_state === null || l.led_state === undefined ? '-' : l.led_state}}</td>
           <td>${{l.details}}</td>
         </tr>`;
-      }}).join('');
+      }}).join('') : '';
 
       document.getElementById('cmds').innerHTML = Array.isArray(cmds) ? cmds.map(c =>
         `<tr><td class="mono">${{c.command_id}}</td><td>${{c.action}}</td><td><b>${{c.status}}</b></td><td>${{c.ack_led_state}}</td><td class="mono">${{formatTs(c.issued_at)}}</td><td class="mono">${{formatTs(c.expires_at)}}</td><td class="mono">${{formatTs(c.ack_at)}}</td></tr>`
@@ -451,19 +481,6 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
 
       document.getElementById('syncInfo').textContent = 'Оновлено: ' + formatTs(new Date().toISOString());
     }}
-
-    document.getElementById('downloadLogBtn').addEventListener('click', () => {{
-      const lines = lastLogsCache.slice().reverse().map(l =>
-        `[${{l.logged_at}}] [${{l.stage}}] [corr=${{l.correlation_id}}] [led=${{l.led_state ?? '-'}}] ${{l.details}}`
-      );
-      const blob = new Blob([lines.join('\\n') + '\\n'], {{ type: 'text/plain;charset=utf-8' }});
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'correlated_log_{device_id}.txt';
-      a.click();
-      URL.revokeObjectURL(url);
-    }});
 
     function restartTimer() {{
       if (timerId) clearInterval(timerId);

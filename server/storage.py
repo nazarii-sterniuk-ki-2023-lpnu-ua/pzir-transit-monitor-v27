@@ -242,7 +242,7 @@ class Storage:
                 ),
             )
 
-    def get_recent_logs(self, device_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    def get_recent_logs(self, device_id: str, limit: int = 10) -> list[dict[str, Any]]:
         p = self._ph
         with self._connect() as conn:
             rows = conn.execute(
@@ -254,6 +254,41 @@ class Storage:
                 """,
                 (device_id, limit),
             ).fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                if d["led_state"] is not None:
+                    d["led_state"] = bool(d["led_state"])
+                result.append(d)
+            return result
+
+    def get_all_logs(self, device_id: str, skip_latest: int = 0) -> list[dict[str, Any]]:
+        p = self._ph
+        with self._connect() as conn:
+            if skip_latest > 0:
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM audit_logs
+                    WHERE device_id = {p}
+                      AND id NOT IN (
+                          SELECT id FROM audit_logs
+                          WHERE device_id = {p}
+                          ORDER BY id DESC
+                          LIMIT {p}
+                      )
+                    ORDER BY id ASC
+                    """,
+                    (device_id, device_id, skip_latest),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM audit_logs
+                    WHERE device_id = {p}
+                    ORDER BY id ASC
+                    """,
+                    (device_id,),
+                ).fetchall()
             result = []
             for r in rows:
                 d = dict(r)
@@ -500,7 +535,7 @@ class Storage:
                 item["led_state"] = bool(item["led_state"])
             return item
 
-    def get_recent_events(self, device_id: str, limit: int = 30) -> list[dict[str, Any]]:
+    def get_recent_events(self, device_id: str, limit: int = 10) -> list[dict[str, Any]]:
         p = self._ph
         order_clause = (
             "observed_at DESC, received_at DESC, event_id DESC"
@@ -525,7 +560,7 @@ class Storage:
                 result.append(d)
             return result
 
-    def get_recent_commands(self, device_id: str, limit: int = 15) -> list[dict[str, Any]]:
+    def get_recent_commands(self, device_id: str, limit: int = 10) -> list[dict[str, Any]]:
         p = self._ph
         order_clause = (
             "issued_at DESC, command_id DESC"
