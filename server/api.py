@@ -231,7 +231,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
                 skip_latest=10 if archive_only else 0,
             )
             lines = [
-                f"[{row['logged_at']}] [{row['stage']}] [corr={row['correlation_id']}] "
+                f"{row.get('observed_at') or row['logged_at']} [{row['stage']}] "
+                f"[corr={row['correlation_id']}] "
                 f"[led={row['led_state'] if row['led_state'] is not None else '-'}] {row['details']}"
                 for row in logs
             ]
@@ -357,7 +358,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     <label>
       Часовий пояс:
       <select id="tzSelect">
-        <option value="UTC">UTC</option>
+        <option value="UTC">UTC (як у Wokwi)</option>
         <option value="Europe/Kyiv">Europe/Kyiv (місцевий)</option>
       </select>
     </label>
@@ -379,8 +380,8 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
 
   <div class="section-head">
     <div>
-      <h3>Єдиний корельований журнал подій та логів (останні 10)</h3>
-      <div class="hint">На екрані відображаються останні 10 записів; уся решта історії зберігається в БД і доступна у .txt</div>
+      <h3>Єдиний корельований журнал подій та логів (синхронно з Wokwi, останні 10)</h3>
+      <div class="hint">Хронологія подій ESP32 (observed_at / ack_at), накопичення 300 с, команд і ACK; повна історія у .txt</div>
     </div>
     <div class="btn-group">
       <a class="btn" href="/api/devices/{device_id}/logs.txt?archive_only=1">Архів без останніх 10 (.txt)</a>
@@ -390,12 +391,12 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
   <table>
     <thead>
       <tr>
-        <th>Час (сервер)</th>
+        <th>Час події (ESP32 / Wokwi)</th>
         <th>Етап</th>
         <th>Correlation ID</th>
         <th>Темп. / Накопичення</th>
         <th>LED</th>
-        <th>Деталі події</th>
+        <th>Повідомлення (відповідно до Wokwi)</th>
       </tr>
     </thead>
     <tbody id="auditLogs"></tbody>
@@ -424,7 +425,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     function stageBadgeClass(stage) {{
       if (stage.includes('ALARM') || stage.includes('TRIGGERED')) return 'st-pill st-alarm';
       if (stage.includes('COMMAND')) return 'st-pill st-cmd';
-      if (stage.includes('ACK_APPLIED')) return 'st-pill st-ack';
+      if (stage.includes('ACK SENT') || stage.includes('APPLIED')) return 'st-pill st-ack';
       if (stage.includes('REJECTED') || stage.includes('TIMEOUT') || stage.includes('EXPIRED') || stage.includes('MISMATCH')) return 'st-pill st-err';
       return 'st-pill';
     }}
@@ -456,20 +457,22 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
       m.textContent = state.alarm_on ? 'ПОРУШЕННЯ (ALARM)' : 'НОРМА';
       m.className = 'val ' + (state.alarm_on ? 'alarm' : 'ok');
 
-      document.getElementById('auditLogs').innerHTML = Array.isArray(logs) ? logs.map(l => {{
+      const orderedLogs = Array.isArray(logs) ? logs.slice().reverse() : [];
+      document.getElementById('auditLogs').innerHTML = orderedLogs.map(l => {{
         const tempPart = l.temp_c !== null && l.temp_c !== undefined ? Number(l.temp_c).toFixed(2) + ' °C' : '-';
         const accPart = l.accumulated_s !== null && l.accumulated_s !== undefined
           ? ` (${{Math.round(l.accumulated_s)}}/${{Math.round(l.target_s || 300)}} с)`
           : '';
+        const eventTs = l.observed_at || l.logged_at;
         return `<tr>
-          <td class="mono">${{formatTs(l.logged_at)}}</td>
-          <td><span class="${{stageBadgeClass(l.stage)}}">${{l.stage}}</span></td>
+          <td class="mono">${{formatTs(eventTs)}}</td>
+          <td><span class="${{stageBadgeClass(l.stage)}}">[${{l.stage}}]</span></td>
           <td class="mono">${{l.correlation_id}}</td>
           <td>${{tempPart}}${{accPart}}</td>
           <td>${{l.led_state === null || l.led_state === undefined ? '-' : l.led_state}}</td>
-          <td>${{l.details}}</td>
+          <td class="mono">${{l.details}}</td>
         </tr>`;
-      }}).join('') : '';
+      }}).join('');
 
       document.getElementById('cmds').innerHTML = Array.isArray(cmds) ? cmds.map(c =>
         `<tr><td class="mono">${{c.command_id}}</td><td>${{c.action}}</td><td><b>${{c.status}}</b></td><td>${{c.ack_led_state}}</td><td class="mono">${{formatTs(c.issued_at)}}</td><td class="mono">${{formatTs(c.expires_at)}}</td><td class="mono">${{formatTs(c.ack_at)}}</td></tr>`
