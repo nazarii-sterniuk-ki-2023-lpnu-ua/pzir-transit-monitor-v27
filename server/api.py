@@ -245,12 +245,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == f"{prefix}/logs.txt":
-            qs = parse_qs(parsed.query)
-            archive_only = qs.get("archive_only", ["0"])[0] == "1"
-            logs = self.server.storage.get_all_logs(
-                dev_id,
-                skip_latest=10 if archive_only else 0,
-            )
+            logs = self.server.storage.get_all_logs(dev_id)
             lines = [
                 f"{row.get('observed_at') or row['logged_at']} [{_normalize_stage(str(row['stage']))}] "
                 f"[corr={row['correlation_id']}] "
@@ -258,9 +253,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
                 for row in logs
             ]
             txt_raw = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
-            filename = (
-                f"archive_log_{dev_id}.txt" if archive_only else f"correlated_log_{dev_id}.txt"
-            )
+            filename = f"correlated_log_{dev_id}.txt"
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
@@ -402,10 +395,9 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
   <div class="section-head">
     <div>
       <h3>Єдиний корельований журнал подій та логів (синхронно з Wokwi, останні 10)</h3>
-      <div class="hint">Хронологія подій ESP32 (observed_at / ack_at), накопичення 300 с, команд і ACK; повна історія у .txt</div>
+      <div class="hint">Найновіші події зверху вниз (observed_at / ack_at), накопичення 300 с, команди і ACK; повна історія у .txt</div>
     </div>
     <div class="btn-group">
-      <a class="btn" href="/api/devices/{device_id}/logs.txt?archive_only=1">Архів без останніх 10 (.txt)</a>
       <a class="btn" href="/api/devices/{device_id}/logs.txt">Завантажити весь лог (.txt)</a>
     </div>
   </div>
@@ -495,8 +487,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
       m.textContent = state.alarm_on ? 'ПОРУШЕННЯ (ALARM)' : 'НОРМА';
       m.className = 'val ' + (state.alarm_on ? 'alarm' : 'ok');
 
-      const orderedLogs = Array.isArray(logs) ? logs.slice().reverse() : [];
-      document.getElementById('auditLogs').innerHTML = orderedLogs.map(l => {{
+      document.getElementById('auditLogs').innerHTML = Array.isArray(logs) ? logs.map(l => {{
         const st = normalizeStage(l.stage);
         const tempPart = l.temp_c !== null && l.temp_c !== undefined ? Number(l.temp_c).toFixed(2) + ' °C' : '-';
         const accPart = l.accumulated_s !== null && l.accumulated_s !== undefined
@@ -511,7 +502,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
           <td>${{l.led_state === null || l.led_state === undefined ? '-' : l.led_state}}</td>
           <td class="mono">${{l.details}}</td>
         </tr>`;
-      }}).join('');
+      }}).join('') : '';
 
       document.getElementById('cmds').innerHTML = Array.isArray(cmds) ? cmds.map(c =>
         `<tr><td class="mono">${{c.command_id}}</td><td>${{c.action}}</td><td><b>${{c.status}}</b></td><td>${{c.ack_led_state}}</td><td class="mono">${{formatTs(c.issued_at)}}</td><td class="mono">${{formatTs(c.expires_at)}}</td><td class="mono">${{formatTs(c.ack_at)}}</td></tr>`
