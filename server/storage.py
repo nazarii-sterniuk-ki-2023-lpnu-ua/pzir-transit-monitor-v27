@@ -9,7 +9,7 @@ from typing import Any, Iterator
 try:
     import psycopg
     from psycopg.rows import dict_row
-except ModuleNotFoundError:  # Дозволяє локально працювати на SQLite без psycopg
+except ModuleNotFoundError:
     psycopg = None  # type: ignore[assignment]
     dict_row = None  # type: ignore[assignment]
 
@@ -118,6 +118,21 @@ class Storage:
                     raw_payload TEXT NOT NULL
                 )
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id BIGSERIAL PRIMARY KEY,
+                    logged_at TEXT NOT NULL,
+                    observed_at TEXT,
+                    device_id TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    correlation_id TEXT NOT NULL,
+                    temp_c DOUBLE PRECISION,
+                    accumulated_s DOUBLE PRECISION,
+                    target_s DOUBLE PRECISION,
+                    led_state INTEGER,
+                    details TEXT NOT NULL
+                )
+                """,
             )
         else:
             statements = (
@@ -168,11 +183,84 @@ class Storage:
                     raw_payload TEXT NOT NULL
                 )
                 """,
+                """
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    logged_at TEXT NOT NULL,
+                    observed_at TEXT,
+                    device_id TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    correlation_id TEXT NOT NULL,
+                    temp_c REAL,
+                    accumulated_s REAL,
+                    target_s REAL,
+                    led_state INTEGER,
+                    details TEXT NOT NULL
+                )
+                """,
             )
 
         with self._connect() as conn:
             for stmt in statements:
                 conn.execute(stmt)
+
+    def append_audit_log(
+        self,
+        device_id: str,
+        stage: str,
+        correlation_id: str,
+        details: str,
+        observed_at: str | None = None,
+        temp_c: float | None = None,
+        accumulated_s: float | None = None,
+        target_s: float | None = None,
+        led_state: bool | None = None,
+        logged_at: str | None = None,
+    ) -> None:
+        ts = logged_at or utc_now_iso()
+        led_int = None if led_state is None else int(bool(led_state))
+        p = self._ph
+        with self._connect() as conn:
+            conn.execute(
+                f"""
+                INSERT INTO audit_logs (
+                    logged_at, observed_at, device_id, stage, correlation_id,
+                    temp_c, accumulated_s, target_s, led_state, details
+                ) VALUES ({p}, {p}, {p}, {p}, {p}, {p}, {p}, {p}, {p}, {p})
+                """,
+                (
+                    ts,
+                    observed_at,
+                    device_id,
+                    stage,
+                    correlation_id,
+                    temp_c,
+                    accumulated_s,
+                    target_s,
+                    led_int,
+                    details,
+                ),
+            )
+
+    def get_recent_logs(self, device_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        p = self._ph
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM audit_logs
+                WHERE device_id = {p}
+                ORDER BY id DESC
+                LIMIT {p}
+                """,
+                (device_id, limit),
+            ).fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                if d["led_state"] is not None:
+                    d["led_state"] = bool(d["led_state"])
+                result.append(d)
+            return result
 
     def insert_event(self, event: dict[str, Any], received_at: str | None = None) -> bool:
         rx_iso = received_at or utc_now_iso()
