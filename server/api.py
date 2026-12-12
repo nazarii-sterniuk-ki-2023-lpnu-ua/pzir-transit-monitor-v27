@@ -110,6 +110,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     .card {{ background: #1e293b; padding: 16px; border-radius: 10px; border: 1px solid #334155; }}
     .val {{ font-size: 28px; font-weight: 700; margin: 6px 0; }}
     .alarm {{ color: #f87171; }} .ok {{ color: #4ade80; }}
+    h3 {{ margin-top: 24px; margin-bottom: 10px; }}
     table {{ width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 8px; overflow: hidden; }}
     th, td {{ padding: 10px 12px; border-bottom: 1px solid #334155; text-align: left; font-size: 14px; }}
   </style>
@@ -122,13 +123,16 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
     <div class="card"><div>НАКОПИЧЕНЕ ПОРУШЕННЯ</div><div class="val" id="acc">--</div><div id="streak">--</div></div>
     <div class="card"><div>СТАН РЕЖИМУ</div><div class="val" id="mode">--</div><div id="cmdinfo">--</div></div>
   </div>
+  <h3>Останні значення температури</h3>
+  <table><thead><tr><th>Час виміру (UTC)</th><th>Температура (°C)</th><th>HW LED</th><th>Джерело</th><th>Event ID</th></tr></thead><tbody id="temps"></tbody></table>
   <h3>Журнал команд та ACK</h3>
   <table><thead><tr><th>Command ID</th><th>Дія</th><th>Статус</th><th>LED ACK</th><th>Видано (UTC)</th><th>Дедлайн</th><th>ACK (UTC)</th></tr></thead><tbody id="cmds"></tbody></table>
   <script>
     async function refresh() {{
-      const [latest, state, cmds] = await Promise.all([
+      const [latest, state, events, cmds] = await Promise.all([
         fetch('/api/devices/{device_id}/latest').then(r => r.json()),
         fetch('/api/devices/{device_id}/state').then(r => r.json()),
+        fetch('/api/devices/{device_id}/events?limit=10').then(r => r.json()),
         fetch('/api/devices/{device_id}/commands?limit=10').then(r => r.json())
       ]);
       if (latest.value !== undefined) {{
@@ -140,9 +144,12 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
       const m = document.getElementById('mode');
       m.textContent = state.alarm_on ? 'ПОРУШЕННЯ (ALARM)' : 'НОРМА';
       m.className = 'val ' + (state.alarm_on ? 'alarm' : 'ok');
-      document.getElementById('cmds').innerHTML = cmds.map(c =>
+      document.getElementById('temps').innerHTML = Array.isArray(events) ? events.map(e =>
+        `<tr><td>${{e.observed_at}}</td><td><b>${{Number(e.value).toFixed(2)}} °C</b></td><td>${{e.led_state ?? '-'}}</td><td>${{e.source ?? '-'}}</td><td>${{(e.event_id || '').slice(0, 8)}}...</td></tr>`
+      ).join('') : '';
+      document.getElementById('cmds').innerHTML = Array.isArray(cmds) ? cmds.map(c =>
         `<tr><td>${{c.command_id}}</td><td>${{c.action}}</td><td><b>${{c.status}}</b></td><td>${{c.ack_led_state}}</td><td>${{c.issued_at}}</td><td>${{c.expires_at}}</td><td>${{c.ack_at || '-'}}</td></tr>`
-      ).join('');
+      ).join('') : '';
     }}
     refresh(); setInterval(refresh, 2500);
   </script>
