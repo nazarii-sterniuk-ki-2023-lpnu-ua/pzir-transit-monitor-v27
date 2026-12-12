@@ -91,6 +91,7 @@ class EventProcessor:
             "issued_at": issued_iso,
             "expires_at": expires_iso,
         }
+        compact_cmd = json.dumps(cmd_payload, separators=(",", ":"))
         self.storage.save_command(
             command_id=command_id,
             device_id=self.settings.device_id,
@@ -99,21 +100,18 @@ class EventProcessor:
             issued_at=issued_iso,
             expires_at=expires_iso,
         )
-        self._publish(self.settings.topic_command, json.dumps(cmd_payload, separators=(",", ":")), 1)
+        self._publish(self.settings.topic_command, compact_cmd, 1)
 
-        stage = "COMMAND_RECONCILE" if is_reconcile else "COMMAND_SENT"
-        ev_ref = f"{trigger_event_id[:8]}..." if trigger_event_id else "-"
+        ev_ref = trigger_event_id or "-"
+        mode_note = "state_reconcile, " if is_reconcile else ""
         self.storage.append_audit_log(
             device_id=self.settings.device_id,
-            stage=stage,
+            stage="COMMAND SENT",
             correlation_id=command_id,
             observed_at=issued_iso,
             accumulated_s=accumulated_s,
             target_s=self.settings.target_duration_s,
-            details=(
-                f"Згенеровано команду action={action} (trigger_event={ev_ref}, "
-                f"TTL={self.settings.cmd_ttl_s:.0f}s, дедлайн={expires_iso})"
-            ),
+            details=f"id={command_id} action={action} ({mode_note}trigger_event={ev_ref}) | {compact_cmd}",
             logged_at=issued_iso,
         )
         print(f"[COMMAND SENT] id={command_id} device={self.settings.device_id} action={action} expires_at={expires_iso}")
@@ -185,28 +183,41 @@ class EventProcessor:
             reported_led_state=event.get("led_state"),
         )
 
+        led_bool = event.get("led_state")
+        gpio_str = f"GPIO2={1 if led_bool else 0}" if led_bool is not None else "GPIO2=-"
+        trigger_note = ""
         if action == "alarm_on":
-            stage = "ALARM_TRIGGERED"
+            trigger_note = " -> ALARM TRIGGERED"
         elif action == "alarm_off":
-            stage = "RECOVERY_TRIGGERED"
-        elif new_state.alarm_on:
-            stage = "TELEMETRY_ALARM_ACTIVE"
-        else:
-            stage = "TELEMETRY_ACCUM"
+            trigger_note = " -> RECOVERY TRIGGERED"
+
+        wokwi_json = json.dumps(
+            {
+                "schema_version": 1,
+                "event_id": event["event_id"],
+                "device_id": event["device_id"],
+                "observed_at": event["observed_at"],
+                "metric": "temperature",
+                "value": event["value"],
+                "unit": "C",
+                "source": event["source"],
+                "led_state": led_bool,
+            },
+            separators=(",", ":"),
+        )
 
         self.storage.append_audit_log(
             device_id=self.settings.device_id,
-            stage=stage,
+            stage="TELEMETRY SENT",
             correlation_id=event["event_id"],
             observed_at=event["observed_at"],
             temp_c=event["value"],
             accumulated_s=new_state.accumulated_violation_s,
             target_s=self.settings.target_duration_s,
-            led_state=event.get("led_state"),
+            led_state=led_bool,
             details=(
-                f"Вимір T={event['value']:.2f}°C | Накопичення: "
-                f"{new_state.accumulated_violation_s:.0f}/{self.settings.target_duration_s:.0f}с | "
-                f"recovery_streak={new_state.recovery_streak} | hw_led={event.get('led_state')}"
+                f"acc={new_state.accumulated_violation_s:.0f}/{self.settings.target_duration_s:.0f}s "
+                f"(streak={new_state.recovery_streak}, {gpio_str}){trigger_note} | {wokwi_json}"
             ),
             logged_at=rx_iso,
         )
@@ -214,7 +225,7 @@ class EventProcessor:
         print(
             f"[EVENT] id={event['event_id'][:8]}... T={event['value']:.2f}°C "
             f"violation_acc={new_state.accumulated_violation_s:.0f}/{self.settings.target_duration_s:.0f}s "
-            f"alarm={new_state.alarm_on} hw_led={event.get('led_state')}"
+            f"alarm={new_state.alarm_on} hw_led={led_bool}"
         )
 
         self._publish(self.settings.topic_chart, f"{event['value']:.2f}", 0)
@@ -230,13 +241,13 @@ class EventProcessor:
                 is_reconcile=False,
             )
         elif (
-            event.get("led_state") is not None
-            and event["led_state"] != new_state.alarm_on
+            led_bool is not None
+            and led_bool != new_state.alarm_on
             and not self.storage.has_pending_command(self.settings.device_id)
         ):
             reconcile_action = "alarm_on" if new_state.alarm_on else "alarm_off"
             print(
-                f"[STATE RECONCILE] Hardware led_state={event['led_state']} != "
+                f"[STATE RECONCILE] Hardware led_state={led_bool} != "
                 f"expected alarm_on={new_state.alarm_on} -> issuing {reconcile_action}"
             )
             issued_cmd = self.issue_command(
@@ -274,7 +285,7 @@ class EventProcessor:
             self.storage.record_rejected(topic, reason, raw_payload)
             self.storage.append_audit_log(
                 device_id=self.settings.device_id,
-                stage="ACK_REJECTED",
+                stage="CMD REJECTED",
                 correlation_id="invalid-ack",
                 details=reason,
             )
@@ -286,6 +297,18 @@ class EventProcessor:
             print(f"[ACK IGNORED] Unknown command_id={ack['command_id']}")
             return False, "unknown_command"
 
+        ack_json = json.dumps(
+            {
+                "command_id": ack["command_id"],
+                "device_id": ack["device_id"],
+                "status": ack["status"],
+                "led_state": ack["led_state"],
+                "ack_at": ack["ack_at"],
+            },
+            separators=(",", ":"),
+        )
+        gpio_str = f"GPIO2={1 if ack['led_state'] else 0}"
+
         if ack["status"] == "expired":
             updated = self.storage.mark_command_unknown(
                 command_id=ack["command_id"],
@@ -294,11 +317,19 @@ class EventProcessor:
             )
             self.storage.append_audit_log(
                 device_id=self.settings.device_id,
-                stage="ESP32_ACK_EXPIRED",
+                stage="CMD EXPIRED",
                 correlation_id=ack["command_id"],
                 observed_at=ack["ack_at"],
                 led_state=ack["led_state"],
-                details=f"ESP32 прийняв прострочену команду {ack['command_id']} (led_state={ack['led_state']})",
+                details=f"Command {ack['command_id']} expired ({gpio_str})",
+            )
+            self.storage.append_audit_log(
+                device_id=self.settings.device_id,
+                stage="ACK SENT",
+                correlation_id=ack["command_id"],
+                observed_at=ack["ack_at"],
+                led_state=ack["led_state"],
+                details=ack_json,
             )
             print(f"[ACK EXPIRED] Device reported expired command_id={ack['command_id']} updated={updated}")
             return False, "device_reported_expired"
@@ -313,14 +344,19 @@ class EventProcessor:
         if ok:
             self.storage.append_audit_log(
                 device_id=self.settings.device_id,
-                stage="ESP32_ACK_APPLIED",
+                stage="CMD APPLIED",
                 correlation_id=ack["command_id"],
                 observed_at=ack["ack_at"],
                 led_state=ack["led_state"],
-                details=(
-                    f"ESP32 прийняв та виконав команду {cmd['action']} ({ack['command_id']}), "
-                    f"ACK підтверджено (GPIO2 led_state={ack['led_state']})"
-                ),
+                details=f"{ack['command_id']} -> {cmd['action']} ({gpio_str}, saved to NVS)",
+            )
+            self.storage.append_audit_log(
+                device_id=self.settings.device_id,
+                stage="ACK SENT",
+                correlation_id=ack["command_id"],
+                observed_at=ack["ack_at"],
+                led_state=ack["led_state"],
+                details=ack_json,
             )
             print(
                 f"[ACK APPLIED] command_id={ack['command_id']} device={ack['device_id']} "
@@ -329,11 +365,11 @@ class EventProcessor:
         else:
             self.storage.append_audit_log(
                 device_id=self.settings.device_id,
-                stage="ESP32_ACK_MISMATCH",
+                stage="CMD REJECTED",
                 correlation_id=ack["command_id"],
                 observed_at=ack["ack_at"],
                 led_state=ack["led_state"],
-                details=f"Невідповідність ACK для {ack['command_id']}: {detail}",
+                details=f"Невідповідність ACK ({detail}) | {ack_json}",
             )
             print(f"[ACK REJECTED] command_id={ack['command_id']} detail={detail}")
         return ok, detail
@@ -344,9 +380,9 @@ class EventProcessor:
             for cmd_id in expired:
                 self.storage.append_audit_log(
                     device_id=self.settings.device_id,
-                    stage="COMMAND_TIMEOUT",
+                    stage="TIMEOUT",
                     correlation_id=cmd_id,
-                    details=f"Команда {cmd_id} перевищила TTL ({self.settings.cmd_ttl_s:.0f}s) без ACK -> unknown",
+                    details=f"Command {cmd_id} exceeded TTL ({self.settings.cmd_ttl_s:.0f}s) -> unknown",
                 )
                 print(f"[TIMEOUT] Command {cmd_id} exceeded TTL ({self.settings.cmd_ttl_s}s) -> unknown")
             self._stop_event.wait(1.0)

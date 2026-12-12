@@ -21,6 +21,24 @@ AUTH_PASS = os.getenv("DASHBOARD_PASS", "transit27")
 AUTH_SECRET = os.getenv("DASHBOARD_SECRET") or secrets.token_hex(32)
 SESSION_COOKIE_NAME = "transit_session"
 
+STAGE_MAP = {
+    "TELEMETRY_ACCUM": "TELEMETRY SENT",
+    "TELEMETRY_ALARM_ACTIVE": "TELEMETRY SENT",
+    "ALARM_TRIGGERED": "TELEMETRY SENT",
+    "RECOVERY_TRIGGERED": "TELEMETRY SENT",
+    "COMMAND_SENT": "COMMAND SENT",
+    "COMMAND_RECONCILE": "COMMAND SENT",
+    "ESP32_ACK_APPLIED": "CMD APPLIED / ACK SENT",
+    "ESP32_ACK_EXPIRED": "CMD EXPIRED / ACK SENT",
+    "ESP32_ACK_MISMATCH": "CMD REJECTED",
+    "ACK_REJECTED": "CMD REJECTED",
+    "COMMAND_TIMEOUT": "TIMEOUT",
+}
+
+
+def _normalize_stage(stage: str) -> str:
+    return STAGE_MAP.get(stage, stage)
+
 
 def _make_session_token(username: str) -> str:
     payload = base64.urlsafe_b64encode(username.encode("utf-8")).decode("ascii").rstrip("=")
@@ -220,7 +238,10 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == f"{prefix}/logs":
             qs = parse_qs(parsed.query)
             limit = max(1, min(300, int(qs.get("limit", ["10"])[0])))
-            self._send_json(200, self.server.storage.get_recent_logs(dev_id, limit=limit))
+            rows = self.server.storage.get_recent_logs(dev_id, limit=limit)
+            for r in rows:
+                r["stage"] = _normalize_stage(str(r.get("stage", "")))
+            self._send_json(200, rows)
             return
 
         if parsed.path == f"{prefix}/logs.txt":
@@ -231,7 +252,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
                 skip_latest=10 if archive_only else 0,
             )
             lines = [
-                f"{row.get('observed_at') or row['logged_at']} [{row['stage']}] "
+                f"{row.get('observed_at') or row['logged_at']} [{_normalize_stage(str(row['stage']))}] "
                 f"[corr={row['correlation_id']}] "
                 f"[led={row['led_state'] if row['led_state'] is not None else '-'}] {row['details']}"
                 for row in logs
@@ -422,11 +443,28 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
       return d.toLocaleString('uk-UA', {{ timeZone: 'Europe/Kyiv', hour12: false }}) + ' (Kyiv)';
     }}
 
-    function stageBadgeClass(stage) {{
-      if (stage.includes('ALARM') || stage.includes('TRIGGERED')) return 'st-pill st-alarm';
+    function normalizeStage(stage) {{
+      const map = {{
+        'TELEMETRY_ACCUM': 'TELEMETRY SENT',
+        'TELEMETRY_ALARM_ACTIVE': 'TELEMETRY SENT',
+        'ALARM_TRIGGERED': 'TELEMETRY SENT',
+        'RECOVERY_TRIGGERED': 'TELEMETRY SENT',
+        'COMMAND_SENT': 'COMMAND SENT',
+        'COMMAND_RECONCILE': 'COMMAND SENT',
+        'ESP32_ACK_APPLIED': 'CMD APPLIED / ACK SENT',
+        'ESP32_ACK_EXPIRED': 'CMD EXPIRED / ACK SENT',
+        'ESP32_ACK_MISMATCH': 'CMD REJECTED',
+        'ACK_REJECTED': 'CMD REJECTED',
+        'COMMAND_TIMEOUT': 'TIMEOUT'
+      }};
+      return map[stage] || stage;
+    }}
+
+    function stageBadgeClass(stage, details) {{
+      if ((details && details.includes('ALARM TRIGGERED')) || stage.includes('ALARM')) return 'st-pill st-alarm';
       if (stage.includes('COMMAND')) return 'st-pill st-cmd';
-      if (stage.includes('ACK SENT') || stage.includes('APPLIED')) return 'st-pill st-ack';
-      if (stage.includes('REJECTED') || stage.includes('TIMEOUT') || stage.includes('EXPIRED') || stage.includes('MISMATCH')) return 'st-pill st-err';
+      if (stage.includes('CMD APPLIED') || stage.includes('ACK SENT')) return 'st-pill st-ack';
+      if (stage.includes('REJECTED') || stage.includes('TIMEOUT') || stage.includes('EXPIRED')) return 'st-pill st-err';
       return 'st-pill';
     }}
 
@@ -459,6 +497,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
 
       const orderedLogs = Array.isArray(logs) ? logs.slice().reverse() : [];
       document.getElementById('auditLogs').innerHTML = orderedLogs.map(l => {{
+        const st = normalizeStage(l.stage);
         const tempPart = l.temp_c !== null && l.temp_c !== undefined ? Number(l.temp_c).toFixed(2) + ' °C' : '-';
         const accPart = l.accumulated_s !== null && l.accumulated_s !== undefined
           ? ` (${{Math.round(l.accumulated_s)}}/${{Math.round(l.target_s || 300)}} с)`
@@ -466,7 +505,7 @@ class TransitRequestHandler(BaseHTTPRequestHandler):
         const eventTs = l.observed_at || l.logged_at;
         return `<tr>
           <td class="mono">${{formatTs(eventTs)}}</td>
-          <td><span class="${{stageBadgeClass(l.stage)}}">[${{l.stage}}]</span></td>
+          <td><span class="${{stageBadgeClass(st, l.details)}}">[${{st}}]</span></td>
           <td class="mono">${{l.correlation_id}}</td>
           <td>${{tempPart}}${{accPart}}</td>
           <td>${{l.led_state === null || l.led_state === undefined ? '-' : l.led_state}}</td>
